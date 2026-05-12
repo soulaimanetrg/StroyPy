@@ -2,11 +2,12 @@
 main.py — CLI entry point for the Orangino AI Series Producer.
 
 Usage:
-  python main.py --episode 1 --dry-run     # gradient placeholders, no network
-  python main.py --episode 1 --free        # real AI images via Pollinations.ai (no key)
-  python main.py --all --free              # all 14 episodes, free AI images
-  python main.py --episode 1               # real APIs (IMAGE + VIDEO + TTS keys required)
-  python main.py --all                     # all episodes, real APIs
+  python main.py --episode 1 --dry-run          # gradient placeholders, no network
+  python main.py --episode 1 --scene 1 --free   # single scene test (save quota)
+  python main.py --episode 1 --free             # full episode, free AI images
+  python main.py --all --free                   # all 14 episodes, free AI images
+  python main.py --episode 1                    # real APIs (keys required)
+  python main.py --all                          # all episodes, real APIs
 """
 import argparse
 import logging
@@ -72,14 +73,15 @@ def process_scene(
 
 
 # ---------------------------------------------------------------------------
-# Single episode
+# Single episode (optionally filtered to one scene)
 # ---------------------------------------------------------------------------
 
 def process_episode(
     episode: dict[str, Any],
     output_dir: str,
     mode: str,
-) -> Path:
+    scene_filter: int | None = None,
+) -> Path | None:
     ep_num = episode["episode_number"]
     ep_out = episode_dir(output_dir, ep_num)
     logger.info("══ Episode %02d: %s ══════════════════════════", ep_num, episode.get("episode_title", ""))
@@ -87,6 +89,22 @@ def process_episode(
     write_json(ep_out / "episode_plan.json", build_episode_plan(episode))
 
     scenes = episode["scenes"]
+
+    # ── Single-scene mode ────────────────────────────────────────────────────
+    if scene_filter is not None:
+        matched = [s for s in scenes if s["scene_number"] == scene_filter]
+        if not matched:
+            avail = [s["scene_number"] for s in scenes]
+            logger.error(
+                "Scene %d not found in episode %d. Available scenes: %s",
+                scene_filter, ep_num, avail,
+            )
+            sys.exit(1)
+        sf = process_scene(matched[0], ep_num, ep_out, mode=mode)
+        logger.info("✓ Scene %02d complete → %s", scene_filter, sf)
+        return sf
+
+    # ── Full episode ─────────────────────────────────────────────────────────
     scene_finals: list[Path] = []
     for scene in scenes:
         sf = process_scene(scene, ep_num, ep_out, mode=mode)
@@ -109,20 +127,21 @@ def parse_args() -> argparse.Namespace:
         epilog="""
 Modes (pick one):
   --dry-run   No network calls. Coloured gradient placeholders + silent audio.
-              Use only to test the pipeline is working.
+              Use to verify the full pipeline works before spending API quota.
 
-  --free      FREE real AI images from Pollinations.ai (no API key needed).
-              FFmpeg Ken-Burns zoom animation. Silent audio unless Azure TTS is set.
-              This is the best option to see actual results without paying.
+  --free      Real AI images via IMAGE_PROVIDER in .env (default: Pollinations,
+              no key; or set IMAGE_PROVIDER=gemini with GOOGLE_API_KEY).
+              FFmpeg Ken-Burns zoom animation. Silent audio unless Azure TTS set.
 
   (neither)   REAL mode. Calls IMAGE_API_ENDPOINT, VIDEO_API_ENDPOINT, and
-              optionally Azure TTS.  Requires API keys in .env.
+              optionally Azure TTS. Requires API keys in .env.
 
 Examples:
-  python main.py --episode 1 --dry-run   # test pipeline only
-  python main.py --episode 1 --free      # see real AI images, free
-  python main.py --all --free            # all 14 episodes, free AI images
-  python main.py --episode 1             # real APIs
+  python main.py --episode 1 --dry-run          # test pipeline, no network
+  python main.py --episode 1 --scene 1 --free   # one scene only (save quota!)
+  python main.py --episode 1 --free             # full episode, free AI images
+  python main.py --all --free                   # all 14 episodes, free AI images
+  python main.py --episode 1                    # real APIs
         """,
     )
     target = parser.add_mutually_exclusive_group(required=True)
@@ -131,11 +150,20 @@ Examples:
     target.add_argument("--all", "-a", action="store_true",
                         help="Produce all 14 episodes.")
 
+    parser.add_argument(
+        "--scene", "-s", type=int, metavar="N", default=None,
+        help=(
+            "Process only scene N of the chosen episode (1-8). "
+            "Skips concat — outputs scene_final.mp4 only. "
+            "Cannot be used with --all. Great for quota-limited testing."
+        ),
+    )
+
     mode_grp = parser.add_mutually_exclusive_group()
     mode_grp.add_argument("--dry-run", action="store_true",
                           help="Gradient placeholder images, no network calls.")
     mode_grp.add_argument("--free", action="store_true",
-                          help="Real AI images from Pollinations.ai (free, no API key).")
+                          help="Real AI images via IMAGE_PROVIDER (default: Pollinations, free).")
 
     parser.add_argument("--story", default=config.STORY_JSON,
                         help=f"Path to story JSON (default: {config.STORY_JSON})")
@@ -146,6 +174,10 @@ Examples:
 
 def main() -> None:
     args = parse_args()
+
+    if args.scene is not None and args.all:
+        logger.error("--scene cannot be combined with --all. Pick a specific --episode.")
+        sys.exit(1)
 
     if not ffmpeg_available():
         logger.error("FFmpeg not found. Install FFmpeg and make sure it is on PATH.")
@@ -165,7 +197,12 @@ def main() -> None:
             logger.warning("TTS_PROVIDER=none — audio will be silent.")
     elif args.free:
         mode = "free"
-        logger.info("MODE: free — real AI images via Pollinations.ai (no API key required).")
+        provider = config.IMAGE_PROVIDER
+        if provider == "gemini":
+            model = config.GEMINI_IMAGE_MODEL
+            logger.info("MODE: free — real AI images via Gemini (%s).", model)
+        else:
+            logger.info("MODE: free — real AI images via %s.", provider)
         logger.info("      Videos: FFmpeg Ken-Burns zoom on AI images.")
         if config.TTS_PROVIDER == "none":
             logger.warning("TTS_PROVIDER=none — audio will be silent. "
@@ -202,7 +239,7 @@ def main() -> None:
             avail = [ep["episode_number"] for ep in episodes]
             logger.error("Episode %d not found. Available: %s", ep_num, avail)
             sys.exit(1)
-        process_episode(matched[0], output_dir, mode=mode)
+        process_episode(matched[0], output_dir, mode=mode, scene_filter=args.scene)
 
 
 if __name__ == "__main__":
