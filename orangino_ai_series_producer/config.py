@@ -40,7 +40,7 @@ IMAGE_API_KEY:       str = _str("IMAGE_API_KEY")
 
 # Google Gemini / Imagen 3
 GOOGLE_API_KEY:      str = _str("GOOGLE_API_KEY")
-GEMINI_IMAGE_MODEL:  str = _str("GEMINI_IMAGE_MODEL", "imagen-3.0-generate-002")
+GEMINI_IMAGE_MODEL:  str = _str("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
 
 # ── AI Video generation ─────────────────────────────────────────────────────
 # VIDEO_PROVIDER controls real AI animation (characters moving):
