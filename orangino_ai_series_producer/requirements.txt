@@ -1,0 +1,5 @@
+Pillow>=10.0.0
+requests>=2.31.0
+python-dotenv>=1.0.0
+# Azure TTS — only needed if TTS_PROVIDER=azure
+# azure-cognitiveservices-speech>=1.36.0

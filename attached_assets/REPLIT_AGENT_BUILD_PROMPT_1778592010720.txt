@@ -1,0 +1,89 @@
+You are Replit Agent. You are not allowed to improvise the story format.
+
+Build a Python project named `orangino_ai_series_producer`.
+
+CRITICAL SOURCE FILES:
+Create these exact files first:
+1. `orangino_full_conversational_story.json`
+2. `ORANGINO_FULL_CONVERSATIONAL_STORY.md`
+
+Use the JSON as the source of truth. The Markdown is for human reading.
+
+VERY IMPORTANT:
+This is a conversational animated series, not a narrated story.
+Do not generate narrator voice.
+Do not create narration paragraphs.
+Every scene must be character dialogue only.
+
+The JSON contains:
+- series rules
+- characters
+- locations
+- 14 episodes
+- 8 scenes per episode
+- Darija dialogue
+- hooks
+- image prompts
+- video prompts
+
+Your job:
+Create code that reads `orangino_full_conversational_story.json` and generates videos from it.
+
+Project files to create:
+- main.py
+- config.py
+- llm_client.py
+- image_client.py
+- video_client.py
+- tts_client.py
+- renderer.py
+- utils.py
+- requirements.txt
+- .env.example
+- README.md
+
+Commands:
+- `python main.py --episode 1 --dry-run`
+- `python main.py --all --dry-run`
+- `python main.py --episode 1`
+- `python main.py --all`
+
+Output:
+For each episode:
+- outputs/episode_01/episode_plan.json
+- scene folders
+- image.png
+- raw_video.mp4
+- dialogue.mp3
+- subtitle.ass
+- scene_final.mp4
+- orangino_s1_episode_01_final.mp4
+
+Implementation rules:
+1. Use the provided 8 scenes as the final episode plan. Do not rewrite them unless user asks.
+2. In dry-run, create placeholder images with Pillow and motion videos with FFmpeg.
+3. In real mode, call image/video/TTS adapters if env vars are set.
+4. Burn Arabic subtitles into the videos.
+5. Final video is 1080x1920, H.264, AAC, around 48 seconds.
+6. If TTS is missing, create silent audio but print a clear warning.
+7. Never silently hide errors.
+8. Do not use Telegram.
+9. Do not use n8n.
+10. Do not hardcode keys.
+
+Use .env:
+OUTPUT_DIR=outputs
+SCENES_PER_EPISODE=8
+SCENE_DURATION_SECONDS=6
+TARGET_WIDTH=1080
+TARGET_HEIGHT=1920
+FPS=30
+IMAGE_API_ENDPOINT=
+IMAGE_API_KEY=
+VIDEO_API_ENDPOINT=
+VIDEO_API_KEY=
+TTS_PROVIDER=none
+AZURE_SPEECH_KEY=
+AZURE_SPEECH_REGION=
+
+Build the project now. Do not ask questions.

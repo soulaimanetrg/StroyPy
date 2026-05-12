@@ -1,45 +1,71 @@
-# [Project name]
+# Orangino AI Series Producer
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+A Python pipeline that reads a structured story JSON and generates all 14 episodes of the "Orangino" Moroccan animated series — 8 scenes × 6 seconds = 48-second vertical videos (1080×1920) per episode.
 
 ## Run & Operate
 
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
-- `pnpm run typecheck` — full typecheck across all packages
-- `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
-- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
+```bash
+# Dry-run (no API keys needed — uses Pillow + FFmpeg placeholders)
+python3 orangino_ai_series_producer/main.py --episode 1 --dry-run
+python3 orangino_ai_series_producer/main.py --all --dry-run
+
+# Real mode (requires API keys in .env)
+python3 orangino_ai_series_producer/main.py --episode 1
+python3 orangino_ai_series_producer/main.py --all
+```
 
 ## Stack
 
-- pnpm workspaces, Node.js 24, TypeScript 5.9
-- API: Express 5
-- DB: PostgreSQL + Drizzle ORM
-- Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
+- Python 3.12
+- Pillow — placeholder image generation (dry-run)
+- FFmpeg — video encoding, zoom animation, subtitle burning, concat
+- python-dotenv — env config
+- requests — image/video/TTS API calls
+- ASS subtitles — Arabic Darija burned into video
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+```
+orangino_ai_series_producer/
+├── orangino_full_conversational_story.json   ← SOURCE OF TRUTH (14 eps, 8 scenes each)
+├── ORANGINO_FULL_CONVERSATIONAL_STORY.md      ← Human-readable story
+├── main.py        ← CLI entry point
+├── config.py      ← All env-based config
+├── image_client.py  ← Pillow placeholder OR image API
+├── video_client.py  ← FFmpeg zoom OR video API
+├── tts_client.py    ← Silent OR Azure TTS
+├── renderer.py      ← Subtitle burning, scene mux, episode concat
+├── llm_client.py    ← Optional LLM adapter (future use)
+├── utils.py         ← Logging, paths, subprocess helpers
+├── requirements.txt
+├── .env.example
+└── outputs/         ← Generated per episode
+    └── episode_01/
+        ├── episode_plan.json
+        ├── scene_01/ … scene_08/
+        │   ├── image.png
+        │   ├── raw_video.mp4
+        │   ├── dialogue.mp3
+        │   ├── subtitle.ass
+        │   └── scene_final.mp4
+        └── orangino_s1_episode_01_final.mp4
+```
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+- JSON is the single source of truth — scenes are never rewritten by the pipeline.
+- Dry-run mode is fully self-contained: Pillow draws gradient placeholder frames, FFmpeg animates with Ken-Burns zoom, audio is silent with a printed warning.
+- Real mode calls external image/video/TTS APIs via env vars — no keys hardcoded.
+- Subtitles are ASS format (supports RTL Arabic) burned by FFmpeg's `subtitles=` filter.
+- TTS is pluggable: `TTS_PROVIDER=none` (default) or `TTS_PROVIDER=azure`.
 
 ## Product
 
-_Describe the high-level user-facing capabilities of this app once they exist._
-
-## User preferences
-
-_Populate as you build — explicit user instructions worth remembering across sessions._
+Automated AI video production pipeline for the Orangino animated series — 14 episodes, Moroccan Darija, anthropomorphic fruit/vegetable characters, 9:16 vertical format for TikTok/Reels.
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
-
-## Pointers
-
-- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details
+- FFmpeg must be on PATH (already installed in this environment).
+- Python packages: Pillow, requests, python-dotenv (already installed).
+- Copy `.env.example` to `.env` inside the project folder before running real mode.
+- Azure TTS requires `pip install azure-cognitiveservices-speech` separately.
