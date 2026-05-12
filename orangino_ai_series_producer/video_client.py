@@ -1,12 +1,30 @@
 """
-video_client.py — Generates animated scene videos.
+video_client.py — AI video generation (characters actually moving).
 
-For --dry-run and --free modes: uses FFmpeg with emotion-driven camera movements,
-cinematic fade in/out, and vignette.  Each emotion maps to a different camera move
-so scenes feel varied instead of all being the same zoom.
+VIDEO_PROVIDER controls what engine is used:
 
-Real mode: calls VIDEO_API_ENDPOINT.
+  none     → FFmpeg zoom on still image — NOT real animation.
+             Use only for testing the pipeline. Output looks bad.
+
+  kling    → Kling AI image-to-video (RECOMMENDED)
+             Sign up: https://klingai.com → Developer → API Keys
+             Free credits on signup. Best quality for cartoon drama.
+
+  runway   → Runway Gen-3 Alpha image-to-video
+             Sign up: https://app.runwayml.com
+             Free credits on signup.
+
+  minimax  → Minimax Hailuo video generation
+             Sign up: https://intl.minimaxi.com
+             Free credits on signup.
+
+  custom   → Any API that accepts image + prompt and returns MP4
+             Set VIDEO_API_ENDPOINT and VIDEO_API_KEY in .env
+
+Without a real VIDEO_PROVIDER, the pipeline falls back to FFmpeg zoom
+and prints a clear warning so you know what you're getting.
 """
+import base64
 import json
 import logging
 import time
@@ -21,203 +39,356 @@ from utils import run_cmd
 logger = logging.getLogger("orangino")
 
 
-# ---------------------------------------------------------------------------
-# Emotion → camera movement presets
-# ---------------------------------------------------------------------------
-# Each preset is an FFmpeg zoompan expression set: (zoom_expr, x_expr, y_expr, label)
-# The zoompan filter outputs d=total_frames frames from a still image.
-# All expressions are evaluated per-frame; 'on' is the current output frame number.
+# ── FFmpeg fallback (zoom only — not real animation) ────────────────────────
 
-def _camera_preset(emotion: str, dur: int, fps: int, w: int, h: int) -> dict:
-    """
-    Returns an ffmpeg filter-graph string for a 6-second animated clip.
-    Includes: animated camera move + fade-in + fade-out + vignette.
-    """
-    total = dur * fps
+_EMOTION_CAMERA = {
+    # emotion keyword → (zoom_expr, x_expr, y_expr)
+    "anger":        ("min(1+0.0014*on,1.10)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+    "intimidation": ("min(1+0.0014*on,1.10)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+    "control":      ("min(1+0.0014*on,1.10)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+    "humiliation":  ("max(1.10-0.0014*on,1.0)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+    "shame":        ("max(1.10-0.0014*on,1.0)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+    "loneliness":   ("max(1.08-0.0010*on,1.0)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+    "cold":         ("max(1.08-0.0010*on,1.0)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+    "tired":        ("1.06", f"iw*0.05+iw*0.08*(on/180)", "ih/2-(ih/zoom/2)"),
+    "shock":        (f"if(lte(on,30),1+0.006*on,1.18)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+    "panic":        (f"if(lte(on,30),1+0.006*on,1.18)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+    "courage":      ("min(1+0.0008*on,1.05)", "iw*0.04+iw*0.06*(on/180)", "ih*0.04-ih*0.04*(on/180)"),
+    "compassion":   ("min(1+0.0006*on,1.04)", "iw/2-(iw/zoom/2)", "ih*0.52-ih*0.04*(on/180)"),
+}
+_DEFAULT_CAMERA = ("min(1+0.0008*on,1.05)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)")
+
+
+def _pick_camera(emotion: str):
     em = emotion.lower()
-
-    # ── Slow push-in (zoom toward center) ─────────────────────────────────
-    if any(k in em for k in ("anger", "intimidation", "control", "tension")):
-        move = (
-            f"zoompan=z='min(1+0.0012*on,1.08)'"
-            f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-            f":d={total}:s={w}x{h}:fps={fps}"
-        )
-        label = "push-in"
-
-    # ── Slow pull-back (zoom out — character feels small, alone) ──────────
-    elif any(k in em for k in ("humiliation", "shame", "fear", "lonely", "loneliness", "cold")):
-        move = (
-            f"zoompan=z='max(1.08-0.0012*on,1.0)'"
-            f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-            f":d={total}:s={w}x{h}:fps={fps}"
-        )
-        label = "pull-back"
-
-    # ── Pan left → right (journey, movement, longing) ─────────────────────
-    elif any(k in em for k in ("tired", "tiredness", "exhaustion", "longing", "walk")):
-        move = (
-            f"zoompan=z='1.06'"
-            f":x='iw*0.05 + iw*0.08*(on/{total})'"
-            f":y='ih/2-(ih/zoom/2)'"
-            f":d={total}:s={w}x{h}:fps={fps}"
-        )
-        label = "pan-left-right"
-
-    # ── Pan right → left (retreat, memory, looking back) ──────────────────
-    elif any(k in em for k in ("regret", "guilt", "hidden", "memory")):
-        move = (
-            f"zoompan=z='1.06'"
-            f":x='iw*0.13 - iw*0.08*(on/{total})'"
-            f":y='ih/2-(ih/zoom/2)'"
-            f":d={total}:s={w}x{h}:fps={fps}"
-        )
-        label = "pan-right-left"
-
-    # ── Diagonal drift — bottom-left → top-right (hope, courage, escape) ──
-    elif any(k in em for k in ("hope", "courage", "escape", "terror", "determina")):
-        move = (
-            f"zoompan=z='min(1+0.0008*on,1.05)'"
-            f":x='iw*0.04 + iw*0.06*(on/{total})'"
-            f":y='ih*0.04 - ih*0.06*(on/{total})'"
-            f":d={total}:s={w}x{h}:fps={fps}"
-        )
-        label = "diagonal-drift"
-
-    # ── Shock — fast zoom-in then hold (panic, surprise) ──────────────────
-    elif any(k in em for k in ("shock", "panic", "surprise")):
-        # zoom in fast first 1 second, then hold
-        fast = fps  # frames in 1 second
-        move = (
-            f"zoompan=z='if(lte(on,{fast}),1+0.0060*on,min(1+0.006*{fast},1.10))'"
-            f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-            f":d={total}:s={w}x{h}:fps={fps}"
-        )
-        label = "shock-zoom"
-
-    # ── Compassion / warmth — gentle float up (tenderness) ────────────────
-    elif any(k in em for k in ("compassion", "trust", "warm", "kind", "love", "hope")):
-        move = (
-            f"zoompan=z='min(1+0.0006*on,1.04)'"
-            f":x='iw/2-(iw/zoom/2)'"
-            f":y='ih*0.52 - ih*0.04*(on/{total})'"
-            f":d={total}:s={w}x{h}:fps={fps}"
-        )
-        label = "float-up"
-
-    # ── Default — slow subtle push-in ─────────────────────────────────────
-    else:
-        move = (
-            f"zoompan=z='min(1+0.0007*on,1.05)'"
-            f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-            f":d={total}:s={w}x{h}:fps={fps}"
-        )
-        label = "default-push"
-
-    return {"move": move, "label": label}
+    for key, preset in _EMOTION_CAMERA.items():
+        if key in em:
+            return preset, key
+    return _DEFAULT_CAMERA, "default"
 
 
-def generate_animated_video(image_path: Path, out_path: Path, emotion: str = "") -> None:
+def generate_ffmpeg_zoom(image_path: Path, out_path: Path, emotion: str = "") -> None:
+    """FFmpeg zoom — NOT real AI animation. Fallback only."""
+    logger.warning(
+        "VIDEO_PROVIDER=none — generating FFmpeg zoom (NOT real AI animation). "
+        "Set VIDEO_PROVIDER=kling in .env for real moving characters."
+    )
     dur = config.SCENE_DURATION_SECONDS
     w, h = config.TARGET_WIDTH, config.TARGET_HEIGHT
     fps = config.FPS
+    total = dur * fps
+    fade = 0.4
 
-    preset = _camera_preset(emotion, dur, fps, w, h)
-    logger.info("Camera move: %s  (emotion: %s)", preset["label"], emotion or "default")
+    (z, x, y), label = _pick_camera(emotion)
+    logger.info("Camera: %s (emotion: %s)", label, emotion or "default")
 
-    fade_d = 0.4  # seconds for fade in/out
-
-    # Full filter chain:
-    #  1. zoompan  — camera animation
-    #  2. scale    — ensure exact pixel dimensions
-    #  3. fade in  — cinematic open
-    #  4. fade out — cinematic close
-    #  5. vignette — dark corners, cinematic feel
     vf = (
-        f"{preset['move']},"
         f"scale={w}:{h}:force_original_aspect_ratio=disable,"
-        f"fade=t=in:st=0:d={fade_d},"
-        f"fade=t=out:st={dur - fade_d}:d={fade_d},"
-        f"vignette=angle=PI/5:mode=forward"
+        f"zoompan=z='{z}':x='{x}':y='{y}':d={total}:s={w}x{h}:fps={fps},"
+        f"scale={w}:{h}:force_original_aspect_ratio=disable,"
+        f"fade=t=in:st=0:d={fade},"
+        f"fade=t=out:st={dur-fade}:d={fade},"
+        f"vignette=angle=PI/5"
     )
-
     cmd = [
-        "ffmpeg", "-y",
-        "-loop", "1",
-        "-i", str(image_path),
-        "-vf", vf,
-        "-t", str(dur),
-        "-c:v", "libx264",
-        "-pix_fmt", "yuv420p",
-        "-preset", "fast",
-        "-crf", "20",
+        "ffmpeg", "-y", "-loop", "1", "-i", str(image_path),
+        "-vf", vf, "-t", str(dur),
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-preset", "fast", "-crf", "20",
         str(out_path),
     ]
-    run_cmd(cmd, label=f"FFmpeg [{preset['label']}] → {out_path.name}")
-    logger.info("Saved animated video: %s", out_path)
+    run_cmd(cmd, label=f"FFmpeg zoom [{label}] → {out_path.name}")
 
 
-# ---------------------------------------------------------------------------
-# Real video API
-# ---------------------------------------------------------------------------
+# ── Kling AI image-to-video ──────────────────────────────────────────────────
 
-def generate_real_video(scene: dict[str, Any], image_path: Path, out_path: Path) -> None:
+_KLING_BASE = "https://api.klingai.com/v1"
+
+
+def generate_kling_video(scene: dict[str, Any], image_path: Path, out_path: Path) -> None:
+    """
+    Kling AI image-to-video.
+    Docs: https://klingai.com/developer/docs
+    Get free credits: https://klingai.com → sign up → Developer Console
+    """
+    if not config.KLING_API_KEY:
+        raise EnvironmentError(
+            "KLING_API_KEY not set.\n"
+            "1. Sign up at https://klingai.com\n"
+            "2. Go to Developer → API Keys\n"
+            "3. Add KLING_API_KEY=your-key to .env"
+        )
+
+    image_b64 = base64.b64encode(image_path.read_bytes()).decode()
+    prompt = scene.get("video_prompt", scene.get("visual_action", ""))
+
+    headers = {
+        "Authorization": f"Bearer {config.KLING_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model_name":      "kling-v1",
+        "image":           image_b64,
+        "prompt":          prompt,
+        "negative_prompt": "text, watermark, logo, blur, distortion, extra limbs",
+        "cfg_scale":       0.5,
+        "mode":            "std",
+        "duration":        "5",
+    }
+
+    logger.info("Kling AI → creating video task for SC%s …", scene.get("scene_number"))
+    resp = requests.post(
+        f"{_KLING_BASE}/videos/image2video",
+        headers=headers, json=payload, timeout=60,
+    )
+    resp.raise_for_status()
+    result = resp.json()
+    if result.get("code", 0) != 0:
+        raise RuntimeError(f"Kling API error: {result}")
+
+    task_id = result["data"]["task_id"]
+    logger.info("Kling task created: %s — polling …", task_id)
+
+    video_url = _kling_poll(task_id, headers)
+    video_bytes = requests.get(video_url, timeout=120).content
+    out_path.write_bytes(video_bytes)
+    logger.info("Saved Kling video (%d KB): %s", len(video_bytes)//1024, out_path)
+
+
+def _kling_poll(task_id: str, headers: dict, max_wait: int = 600) -> str:
+    deadline = time.time() + max_wait
+    while time.time() < deadline:
+        r = requests.get(
+            f"{_KLING_BASE}/videos/image2video/{task_id}",
+            headers=headers, timeout=30,
+        )
+        r.raise_for_status()
+        d = r.json()
+        status = d.get("data", {}).get("task_status", "")
+        logger.info("Kling task %s: %s", task_id, status)
+        if status == "succeed":
+            videos = d["data"]["task_result"]["videos"]
+            if not videos:
+                raise RuntimeError("Kling returned no videos in result")
+            return videos[0]["url"]
+        if status in ("failed", "error"):
+            raise RuntimeError(f"Kling video generation failed: {d}")
+        time.sleep(8)
+    raise TimeoutError(f"Kling task {task_id} timed out after {max_wait}s")
+
+
+# ── Runway Gen-3 Alpha ───────────────────────────────────────────────────────
+
+_RUNWAY_BASE = "https://api.dev.runwayml.com/v1"
+
+
+def generate_runway_video(scene: dict[str, Any], image_path: Path, out_path: Path) -> None:
+    """
+    Runway Gen-3 Alpha image-to-video.
+    Docs: https://docs.runwayml.com
+    Get free credits: https://app.runwayml.com (sign up → Settings → API)
+    """
+    if not config.RUNWAY_API_KEY:
+        raise EnvironmentError(
+            "RUNWAY_API_KEY not set.\n"
+            "1. Sign up at https://app.runwayml.com\n"
+            "2. Settings → API Keys\n"
+            "3. Add RUNWAY_API_KEY=your-key to .env"
+        )
+
+    image_b64 = base64.b64encode(image_path.read_bytes()).decode()
+    image_data_url = f"data:image/png;base64,{image_b64}"
+    prompt = scene.get("video_prompt", scene.get("visual_action", ""))
+
+    headers = {
+        "Authorization": f"Bearer {config.RUNWAY_API_KEY}",
+        "Content-Type": "application/json",
+        "X-Runway-Version": "2024-11-06",
+    }
+    payload = {
+        "model":        "gen3a_turbo",
+        "promptImage":  image_data_url,
+        "promptText":   prompt,
+        "duration":     5,
+        "ratio":        "9:16",
+    }
+
+    logger.info("Runway → creating task for SC%s …", scene.get("scene_number"))
+    resp = requests.post(
+        f"{_RUNWAY_BASE}/image_to_video",
+        headers=headers, json=payload, timeout=60,
+    )
+    resp.raise_for_status()
+    result = resp.json()
+    task_id = result.get("id")
+    if not task_id:
+        raise RuntimeError(f"Runway no task id: {result}")
+
+    logger.info("Runway task: %s — polling …", task_id)
+    video_url = _runway_poll(task_id, headers)
+    video_bytes = requests.get(video_url, timeout=120).content
+    out_path.write_bytes(video_bytes)
+    logger.info("Saved Runway video (%d KB): %s", len(video_bytes)//1024, out_path)
+
+
+def _runway_poll(task_id: str, headers: dict, max_wait: int = 600) -> str:
+    deadline = time.time() + max_wait
+    while time.time() < deadline:
+        r = requests.get(f"{_RUNWAY_BASE}/tasks/{task_id}", headers=headers, timeout=30)
+        r.raise_for_status()
+        d = r.json()
+        status = d.get("status", "")
+        logger.info("Runway task %s: %s", task_id, status)
+        if status == "SUCCEEDED":
+            outputs = d.get("output", [])
+            if not outputs:
+                raise RuntimeError("Runway returned no output")
+            return outputs[0]
+        if status in ("FAILED", "CANCELLED"):
+            raise RuntimeError(f"Runway task failed: {d}")
+        time.sleep(8)
+    raise TimeoutError(f"Runway task {task_id} timed out after {max_wait}s")
+
+
+# ── Minimax Hailuo ───────────────────────────────────────────────────────────
+
+_MINIMAX_BASE = "https://api.minimaxi.chat/v1"
+
+
+def generate_minimax_video(scene: dict[str, Any], image_path: Path, out_path: Path) -> None:
+    """
+    Minimax Hailuo image-to-video.
+    Docs: https://intl.minimaxi.com/document/video-generation
+    Get free credits: https://intl.minimaxi.com (sign up)
+    """
+    if not config.MINIMAX_API_KEY:
+        raise EnvironmentError(
+            "MINIMAX_API_KEY not set.\n"
+            "1. Sign up at https://intl.minimaxi.com\n"
+            "2. API Keys section\n"
+            "3. Add MINIMAX_API_KEY and MINIMAX_GROUP_ID to .env"
+        )
+
+    image_b64 = base64.b64encode(image_path.read_bytes()).decode()
+    prompt = scene.get("video_prompt", scene.get("visual_action", ""))
+
+    headers = {
+        "Authorization": f"Bearer {config.MINIMAX_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model":          "video-01",
+        "prompt":         prompt,
+        "first_frame_image": f"data:image/png;base64,{image_b64}",
+    }
+
+    logger.info("Minimax → creating task for SC%s …", scene.get("scene_number"))
+    resp = requests.post(
+        f"{_MINIMAX_BASE}/video_generation",
+        headers=headers, json=payload, timeout=60,
+    )
+    resp.raise_for_status()
+    result = resp.json()
+    task_id = result.get("task_id")
+    if not task_id:
+        raise RuntimeError(f"Minimax no task_id: {result}")
+
+    logger.info("Minimax task: %s — polling …", task_id)
+    video_url = _minimax_poll(task_id, headers)
+    video_bytes = requests.get(video_url, timeout=120).content
+    out_path.write_bytes(video_bytes)
+    logger.info("Saved Minimax video (%d KB): %s", len(video_bytes)//1024, out_path)
+
+
+def _minimax_poll(task_id: str, headers: dict, max_wait: int = 600) -> str:
+    deadline = time.time() + max_wait
+    while time.time() < deadline:
+        r = requests.get(
+            f"{_MINIMAX_BASE}/query/video_generation?task_id={task_id}",
+            headers=headers, timeout=30,
+        )
+        r.raise_for_status()
+        d = r.json()
+        status = d.get("status", "")
+        logger.info("Minimax task %s: %s", task_id, status)
+        if status == "Success":
+            url = d.get("file_id") or d.get("video_url", "")
+            if not url:
+                raise RuntimeError(f"Minimax no video URL: {d}")
+            return url
+        if status in ("Fail", "Failed"):
+            raise RuntimeError(f"Minimax task failed: {d}")
+        time.sleep(8)
+    raise TimeoutError(f"Minimax task {task_id} timed out after {max_wait}s")
+
+
+# ── Custom API ───────────────────────────────────────────────────────────────
+
+def generate_custom_video(scene: dict[str, Any], image_path: Path, out_path: Path) -> None:
     if not config.VIDEO_API_ENDPOINT or not config.VIDEO_API_KEY:
         raise EnvironmentError("Set VIDEO_API_ENDPOINT and VIDEO_API_KEY in .env")
     prompt = scene.get("video_prompt", "")
     headers = {"Authorization": f"Bearer {config.VIDEO_API_KEY}"}
-    with open(image_path, "rb") as img_f:
-        files = {"image": (image_path.name, img_f, "image/png")}
-        data = {
-            "prompt": prompt,
-            "duration": str(config.SCENE_DURATION_SECONDS),
-            "width": str(config.TARGET_WIDTH),
-            "height": str(config.TARGET_HEIGHT),
-        }
-        resp = requests.post(config.VIDEO_API_ENDPOINT, headers=headers,
-                             files=files, data=data, timeout=300)
+    with open(image_path, "rb") as f:
+        files = {"image": (image_path.name, f, "image/png")}
+        data  = {"prompt": prompt, "duration": str(config.SCENE_DURATION_SECONDS)}
+        resp  = requests.post(config.VIDEO_API_ENDPOINT, headers=headers,
+                              files=files, data=data, timeout=300)
     resp.raise_for_status()
     ct = resp.headers.get("Content-Type", "")
     if "application/json" in ct:
         result = resp.json()
-        video_url = result.get("video_url") or result.get("url")
-        if not video_url and result.get("id"):
-            video_url = _poll_video(result["id"], headers)
-        if not video_url:
+        url = result.get("video_url") or result.get("url", "")
+        if not url:
             raise RuntimeError(f"No video URL in response: {json.dumps(result)[:300]}")
-        video_bytes = requests.get(video_url, timeout=120).content
+        out_path.write_bytes(requests.get(url, timeout=120).content)
     else:
-        video_bytes = resp.content
-    out_path.write_bytes(video_bytes)
-    logger.info("Saved real video: %s", out_path)
+        out_path.write_bytes(resp.content)
+    logger.info("Saved custom video: %s", out_path)
 
 
-def _poll_video(job_id: str, headers: dict, max_wait: int = 300) -> str:
-    poll_url = f"{config.VIDEO_API_ENDPOINT}/{job_id}"
-    deadline = time.time() + max_wait
-    while time.time() < deadline:
-        r = requests.get(poll_url, headers=headers, timeout=30)
-        r.raise_for_status()
-        d = r.json()
-        status = d.get("status", "")
-        if status == "completed":
-            return d.get("video_url") or d.get("url", "")
-        if status in ("failed", "error"):
-            raise RuntimeError(f"Video job failed: {d}")
-        logger.info("Video job %s: %s", job_id, status)
-        time.sleep(5)
-    raise TimeoutError(f"Video job timed out after {max_wait}s")
-
-
-# ---------------------------------------------------------------------------
-# Public entry point
-# ---------------------------------------------------------------------------
+# ── Public entry ─────────────────────────────────────────────────────────────
 
 def generate_video(scene: dict[str, Any], image_path: Path, out_path: Path, mode: str) -> None:
-    if mode in ("dry", "free"):
+    """
+    Routes to the correct video backend based on config.VIDEO_PROVIDER.
+
+    mode = 'dry'  → always FFmpeg zoom regardless of VIDEO_PROVIDER
+    mode = 'free' → uses VIDEO_PROVIDER (defaults to FFmpeg zoom with warning)
+    mode = 'real' → uses VIDEO_PROVIDER (fails if none is set)
+    """
+    if mode == "dry":
         emotion = scene.get("emotion", "")
-        generate_animated_video(image_path, out_path, emotion=emotion)
-    elif mode == "real":
-        generate_real_video(scene, image_path, out_path)
+        generate_ffmpeg_zoom(image_path, out_path, emotion=emotion)
+        return
+
+    provider = config.VIDEO_PROVIDER.lower()
+
+    if provider == "none":
+        if mode == "real":
+            raise EnvironmentError(
+                "VIDEO_PROVIDER=none but running in real mode.\n"
+                "Set VIDEO_PROVIDER=kling (or runway/minimax) in .env "
+                "to get real AI animation.\n"
+                "See LOCAL_SETUP.md for setup instructions."
+            )
+        emotion = scene.get("emotion", "")
+        generate_ffmpeg_zoom(image_path, out_path, emotion=emotion)
+
+    elif provider == "kling":
+        generate_kling_video(scene, image_path, out_path)
+
+    elif provider == "runway":
+        generate_runway_video(scene, image_path, out_path)
+
+    elif provider == "minimax":
+        generate_minimax_video(scene, image_path, out_path)
+
+    elif provider == "custom":
+        generate_custom_video(scene, image_path, out_path)
+
     else:
-        raise ValueError(f"Unknown video mode: '{mode}'")
+        raise ValueError(
+            f"Unknown VIDEO_PROVIDER='{provider}'. "
+            "Valid options: none | kling | runway | minimax | custom"
+        )

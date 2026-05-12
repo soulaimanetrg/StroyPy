@@ -1,265 +1,244 @@
 # Orangino AI Series Producer — Local Setup Guide
 
-This guide shows you how to install and run the pipeline on your own computer (Windows, macOS, or Linux).
+---
+
+## Honest overview — what each mode actually produces
+
+| Mode | Images | Video animation | Audio | Cost |
+|---|---|---|---|---|
+| `--dry-run` | Coloured rectangle | FFmpeg zoom (NOT animation) | Silent | Free |
+| `--free` | Real AI image (Pollinations.ai) | FFmpeg zoom (NOT animation) | Silent | Free |
+| `--free` + `VIDEO_PROVIDER=kling` | Real AI image | **Characters actually move (AI)** | Silent | Free credits |
+| `--free` + `VIDEO_PROVIDER=kling` + Azure TTS | Real AI image | **Characters actually move (AI)** | **Real voice** | Credits + Azure |
+
+**To get real animated video where characters move, you need an AI video API key.**  
+All three providers below give you free credits on signup — no card required on trial tier.
 
 ---
 
-## The three run modes
+## Step 1 — Prerequisites
 
-| Mode | Command flag | Images | Video | Audio | API key needed? |
-|---|---|---|---|---|---|
-| **Dry-run** | `--dry-run` | Coloured gradient rectangles | Zoom | Silent | No |
-| **Free** | `--free` | Real AI cartoon images (Pollinations.ai) | Ken-Burns zoom | Silent | **No** |
-| **Real** | *(no flag)* | Your image API | Your video API | Azure TTS | Yes |
-
-> **Recommendation: use `--free`.**  
-> It uses [Pollinations.ai](https://pollinations.ai) — a completely free, no-account AI image service.  
-> You get real AI-generated Moroccan cartoon scenes. No credit card, no signup.
-
----
-
-## What you need before you start
-
-| Tool | Minimum version | How to check |
+| Tool | Minimum | Check |
 |---|---|---|
-| Python | 3.10 or newer | `python3 --version` |
+| Python | 3.10+ | `python3 --version` |
+| FFmpeg | 5.x+ | `ffmpeg -version` |
 | pip | any | `pip3 --version` |
-| FFmpeg | 5.x or newer | `ffmpeg -version` |
-| Internet connection | — | Required for `--free` mode |
 
----
+### Install FFmpeg
 
-## Step 1 — Get the project files
-
-```bash
-git clone <your-repo-url>
-cd orangino_ai_series_producer
-```
-
-Or download the ZIP from Replit → **⋮ → Download as ZIP** → unzip → open the `orangino_ai_series_producer` folder.
-
----
-
-## Step 2 — Install FFmpeg
-
-### macOS
+**macOS:**
 ```bash
 brew install ffmpeg
 ```
-*(Don't have Homebrew? → https://brew.sh)*
 
-### Ubuntu / Debian
+**Ubuntu / Debian:**
 ```bash
 sudo apt update && sudo apt install -y ffmpeg
 ```
 
-### Windows
-1. Go to https://ffmpeg.org/download.html → Windows → **ffmpeg-release-essentials.zip**
+**Windows:**
+1. Download from https://ffmpeg.org/download.html → Windows → ffmpeg-release-essentials.zip
 2. Unzip to `C:\ffmpeg`
-3. Add `C:\ffmpeg\bin` to your **System PATH**  
-   *(Search → "Environment Variables" → Path → Edit → New → paste path → OK)*
-4. Open a new terminal and verify: `ffmpeg -version`
+3. Add `C:\ffmpeg\bin` to System PATH → restart terminal
+4. Verify: `ffmpeg -version`
 
 ---
 
-## Step 3 — Install Python 3.10+
-
-### macOS
-```bash
-brew install python@3.12
-```
-
-### Ubuntu / Debian
-```bash
-sudo apt install python3.12 python3-pip
-```
-
-### Windows
-Download from https://www.python.org/downloads/ — Python 3.12.  
-During install, check **"Add Python to PATH"**.
-
----
-
-## Step 4 — Install Python packages
+## Step 2 — Install the project
 
 ```bash
+git clone <your-repo-url>
+cd orangino_ai_series_producer
 pip3 install -r requirements.txt
+cp .env.example .env
 ```
 
-On Windows:
+Windows:
 ```bash
 py -m pip install -r requirements.txt
-```
-
-This installs:
-- **Pillow** — used only for `--dry-run` mode
-- **requests** — used for Pollinations.ai and real API calls
-- **python-dotenv** — reads `.env` config
-
----
-
-## Step 5 — Create your `.env` file
-
-```bash
-# macOS / Linux
-cp .env.example .env
-
-# Windows
 copy .env.example .env
 ```
 
-For `--free` and `--dry-run` modes, **you don't need to change anything** in the `.env` file.  
-The defaults work out of the box.
+---
+
+## Step 3 — Get AI video animation (characters moving)
+
+You need ONE of these services. All have free credits on signup:
+
+### Option A — Kling AI (recommended, best quality)
+
+1. Go to **https://klingai.com** → Sign Up (free)
+2. Go to **Developer Console → API Keys**
+3. Create a key, copy it
+4. In your `.env` file set:
+
+```env
+VIDEO_PROVIDER=kling
+KLING_API_KEY=your-key-here
+```
+
+### Option B — Runway Gen-3
+
+1. Go to **https://app.runwayml.com** → Sign Up (free)
+2. **Settings → API Keys** → Create key
+3. In your `.env`:
+
+```env
+VIDEO_PROVIDER=runway
+RUNWAY_API_KEY=your-key-here
+```
+
+### Option C — Minimax Hailuo
+
+1. Go to **https://intl.minimaxi.com** → Sign Up (free)
+2. Create an API key, copy your Group ID too
+3. In your `.env`:
+
+```env
+VIDEO_PROVIDER=minimax
+MINIMAX_API_KEY=your-key-here
+MINIMAX_GROUP_ID=your-group-id
+```
 
 ---
 
-## Step 6 — Run the pipeline
+## Step 4 — Run the pipeline
 
-### Option A — Free mode (recommended)
-
-Real AI-generated cartoon images, cinematic Ken-Burns zoom, no API key needed.  
-Each image takes **30–90 seconds** to generate (Pollinations.ai is a free shared service).  
-One full episode (8 scenes) takes roughly **5–12 minutes**.
+### With real AI animation (after setting VIDEO_PROVIDER above):
 
 ```bash
-# One episode
 python3 main.py --episode 1 --free
-
-# All 14 episodes
-python3 main.py --all --free
 ```
 
-### Option B — Dry-run (pipeline test only)
+This generates for each scene:
+- A real AI image from Pollinations.ai
+- A real AI video from Kling/Runway/Minimax (characters move!)
+- Arabic Darija subtitles burned in
+- Concatenated into a 48-second final episode video
 
-Instant. No network. Produces coloured gradient rectangles — not real images.  
-Use this only to check the pipeline is installed correctly.
+### Without animation (free, no API key — just to see the pipeline work):
 
 ```bash
 python3 main.py --episode 1 --dry-run
 ```
 
-### Option C — Real APIs (requires paid API keys)
-
-Fill in `.env` with your API credentials, then:
+### All 14 episodes:
 
 ```bash
-python3 main.py --episode 1
-python3 main.py --all
+python3 main.py --all --free
 ```
 
 ---
 
-## Where are the output files?
+## Step 5 — Add voice-over (optional)
+
+Sign up for Azure Speech (free tier available):
+
+1. https://azure.microsoft.com/free → Create account
+2. Create a **Speech** resource
+3. Copy Key and Region (e.g. `eastus`)
+4. Install SDK: `pip3 install azure-cognitiveservices-speech`
+5. Add to `.env`:
+
+```env
+TTS_PROVIDER=azure
+AZURE_SPEECH_KEY=your-key
+AZURE_SPEECH_REGION=eastus
+```
+
+---
+
+## What the output looks like
 
 ```
 outputs/
 └── episode_01/
-    ├── episode_plan.json               ← scene metadata from the JSON
+    ├── episode_plan.json
     ├── scene_01/
-    │   ├── image.png                   ← AI-generated scene image (1080×1920)
-    │   ├── raw_video.mp4               ← 6-second animated video
-    │   ├── dialogue.mp3                ← audio (silent unless Azure TTS is set)
-    │   ├── subtitle.ass                ← Arabic Darija subtitle file
-    │   └── scene_final.mp4             ← final: video + audio + burned subtitles
+    │   ├── image.png              ← AI-generated cartoon scene (1080×1920)
+    │   ├── raw_video.mp4          ← AI-animated video (characters moving)
+    │   ├── dialogue.mp3           ← voice audio (silent unless Azure TTS)
+    │   ├── subtitle.ass           ← Arabic Darija subtitles
+    │   └── scene_final.mp4        ← final: animation + audio + burned subtitles
     ├── scene_02/ … scene_08/
     └── orangino_s1_episode_01_final.mp4   ← complete 48-second episode
 ```
 
-Open `orangino_s1_episode_01_final.mp4` in any video player (VLC, QuickTime, Windows Media Player).
+Open the final `.mp4` in VLC, QuickTime, or Windows Media Player.
 
 ---
 
-## Adding voice audio (Azure TTS)
-
-The pipeline supports Arabic Darija voice-over via Azure Speech.
-
-1. Create a free Azure account → https://azure.microsoft.com/free
-2. Create a **Speech** resource in the Azure portal
-3. Copy your **Key** and **Region** (e.g. `eastus`)
-4. Add to your `.env`:
+## .env reference
 
 ```env
-TTS_PROVIDER=azure
-AZURE_SPEECH_KEY=your-key-here
-AZURE_SPEECH_REGION=eastus
+# Required for any run
+OUTPUT_DIR=outputs
+
+# AI video animation — SET THIS for real moving characters
+VIDEO_PROVIDER=kling          # kling | runway | minimax | none
+KLING_API_KEY=                # from klingai.com/developer
+
+# Images — Pollinations.ai is free, no key needed
+IMAGE_PROVIDER=pollinations
+
+# Voice-over (optional)
+TTS_PROVIDER=none             # none | azure
+AZURE_SPEECH_KEY=
+AZURE_SPEECH_REGION=
 ```
-
-5. Install the Azure SDK:
-
-```bash
-pip3 install azure-cognitiveservices-speech
-```
-
-6. Run normally — voice-over will be generated automatically per character.
 
 ---
 
-## Command reference
+## Timing estimates
 
-| Command | What it does |
+| Scope | Time (with Kling AI) |
 |---|---|
-| `python3 main.py --episode 1 --free` | Episode 1, real AI images (free) |
-| `python3 main.py --all --free` | All 14 episodes, real AI images (free) |
-| `python3 main.py --episode 1 --dry-run` | Episode 1, gradient placeholders (instant, no network) |
-| `python3 main.py --all --dry-run` | All 14 episodes, gradient placeholders |
-| `python3 main.py --episode 1` | Episode 1, real paid APIs |
-| `python3 main.py --all` | All 14 episodes, real paid APIs |
-| `python3 main.py --help` | Show all options |
+| 1 image (Pollinations) | 5–30 seconds |
+| 1 video (Kling AI) | 2–5 minutes |
+| 1 scene complete | 3–6 minutes |
+| 1 episode (8 scenes) | 25–50 minutes |
+| All 14 episodes | 6–12 hours |
 
----
-
-## Timing expectations (`--free` mode)
-
-| Scope | Approximate time |
-|---|---|
-| 1 scene (image + video + render) | 1–3 minutes |
-| 1 episode (8 scenes) | 5–15 minutes |
-| All 14 episodes | 1.5–3 hours |
-
-Times vary because Pollinations.ai is a shared free service — busy periods are slower.
+> Tip: run `--episode 1 --free` first to test one episode end-to-end before running `--all`.
 
 ---
 
 ## Troubleshooting
 
-**`ffmpeg: command not found`**  
-FFmpeg is not on PATH. Reinstall it, then open a fresh terminal window.
+**`ffmpeg: command not found`**
+Reinstall FFmpeg and open a new terminal window.
 
-**`pip3: command not found`**  
-Try `pip` instead, or `python3 -m pip install -r requirements.txt`.
+**`KLING_API_KEY not set`**
+Set `KLING_API_KEY=your-key` in your `.env` file, or use `--dry-run` to skip AI video.
 
-**`ModuleNotFoundError: No module named 'PIL'`**  
-Run: `pip3 install Pillow`
+**Image looks distorted**
+Pollinations.ai can sometimes return low-quality images. Rerun the same scene — the seed is fixed so re-running uses a fresh request with the same seed. If quality is consistently bad, try a different scene or episode.
 
-**`ModuleNotFoundError: No module named 'dotenv'`**  
-Run: `pip3 install python-dotenv`
+**`ModuleNotFoundError`**
+Run `pip3 install -r requirements.txt` again from inside the `orangino_ai_series_producer/` folder.
 
-**`FileNotFoundError: Story JSON not found`**  
-Make sure you run `python3 main.py` from inside the `orangino_ai_series_producer/` folder.
-
-**Pollinations image request is slow**  
-Normal — Pollinations.ai is a free shared service. Each image can take up to 2 minutes during busy periods. The pipeline will wait automatically.
-
-**No sound in the output video**  
-Expected unless `TTS_PROVIDER=azure` is configured. See the Azure TTS section above.
+**No sound in video**
+Expected unless `TTS_PROVIDER=azure` is configured with valid keys.
 
 ---
 
-## Quick-start (copy-paste)
+## Quick start (copy-paste)
 
 ```bash
-# 1. Enter the project folder
+# 1. Enter project folder
 cd orangino_ai_series_producer
 
-# 2. Install dependencies
+# 2. Install
 pip3 install -r requirements.txt
-
-# 3. Create config (no changes needed for free mode)
 cp .env.example .env
 
-# 4. Generate episode 1 with real AI images (free, ~5-15 min)
+# 3. Add your Kling API key to .env
+#    VIDEO_PROVIDER=kling
+#    KLING_API_KEY=your-key
+
+# 4. Run episode 1 with real AI animation
 python3 main.py --episode 1 --free
 
-# 5. Open the result
+# 5. Open the result:
 #    outputs/episode_01/orangino_s1_episode_01_final.mp4
 ```

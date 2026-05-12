@@ -1,5 +1,5 @@
 """
-config.py — Loads environment variables from .env and exposes typed config values.
+config.py — All environment configuration.
 """
 import os
 from pathlib import Path
@@ -19,39 +19,49 @@ def _str(key: str, default: str = "") -> str:
     return os.environ.get(key, default)
 
 
-# Output
-OUTPUT_DIR: str = _str("OUTPUT_DIR", "outputs")
-STORY_JSON: str = _str("STORY_JSON", "orangino_full_conversational_story.json")
+# ── Output ─────────────────────────────────────────────────────────────────
+OUTPUT_DIR:  str = _str("OUTPUT_DIR", "outputs")
+STORY_JSON:  str = _str("STORY_JSON", "orangino_full_conversational_story.json")
 
-# Timing
-SCENES_PER_EPISODE: int = _int("SCENES_PER_EPISODE", 8)
+# ── Timing ─────────────────────────────────────────────────────────────────
+SCENES_PER_EPISODE:    int = _int("SCENES_PER_EPISODE", 8)
 SCENE_DURATION_SECONDS: int = _int("SCENE_DURATION_SECONDS", 6)
-EPISODE_DURATION_SECONDS: int = SCENES_PER_EPISODE * SCENE_DURATION_SECONDS
 
-# Video
-TARGET_WIDTH: int = _int("TARGET_WIDTH", 1080)
+# ── Video output ────────────────────────────────────────────────────────────
+TARGET_WIDTH:  int = _int("TARGET_WIDTH", 1080)
 TARGET_HEIGHT: int = _int("TARGET_HEIGHT", 1920)
-FPS: int = _int("FPS", 30)
+FPS:           int = _int("FPS", 30)
 
-# Image API
-IMAGE_API_ENDPOINT: str = _str("IMAGE_API_ENDPOINT")
-IMAGE_API_KEY: str = _str("IMAGE_API_KEY")
+# ── Image generation ────────────────────────────────────────────────────────
+# IMAGE_PROVIDER: pollinations (free) | custom
+IMAGE_PROVIDER:      str = _str("IMAGE_PROVIDER", "pollinations")
+IMAGE_API_ENDPOINT:  str = _str("IMAGE_API_ENDPOINT")
+IMAGE_API_KEY:       str = _str("IMAGE_API_KEY")
 
-# Video API
-VIDEO_API_ENDPOINT: str = _str("VIDEO_API_ENDPOINT")
-VIDEO_API_KEY: str = _str("VIDEO_API_KEY")
+# ── AI Video generation ─────────────────────────────────────────────────────
+# VIDEO_PROVIDER controls real AI animation (characters moving):
+#   none      → FFmpeg zoom only (no real animation — placeholder)
+#   kling     → Kling AI image-to-video  (klingai.com  — free credits on signup)
+#   runway    → Runway Gen-3 Alpha       (runwayml.com — free credits on signup)
+#   minimax   → Minimax Hailuo           (minimaxi.com — free credits on signup)
+#   custom    → Any OpenAI-compatible video API (set VIDEO_API_ENDPOINT)
+VIDEO_PROVIDER:      str = _str("VIDEO_PROVIDER", "none")
+KLING_API_KEY:       str = _str("KLING_API_KEY")       # from klingai.com developer console
+RUNWAY_API_KEY:      str = _str("RUNWAY_API_KEY")       # from runwayml.com
+MINIMAX_API_KEY:     str = _str("MINIMAX_API_KEY")      # from minimaxi.com
+MINIMAX_GROUP_ID:    str = _str("MINIMAX_GROUP_ID")
+VIDEO_API_ENDPOINT:  str = _str("VIDEO_API_ENDPOINT")   # for VIDEO_PROVIDER=custom
+VIDEO_API_KEY:       str = _str("VIDEO_API_KEY")
 
-# TTS
-TTS_PROVIDER: str = _str("TTS_PROVIDER", "none")  # none | azure
-AZURE_SPEECH_KEY: str = _str("AZURE_SPEECH_KEY")
+# ── TTS ─────────────────────────────────────────────────────────────────────
+TTS_PROVIDER:      str = _str("TTS_PROVIDER", "none")   # none | azure
+AZURE_SPEECH_KEY:  str = _str("AZURE_SPEECH_KEY")
 AZURE_SPEECH_REGION: str = _str("AZURE_SPEECH_REGION")
 
-# LLM (optional, for future enrichment)
+# ── LLM (optional future use) ───────────────────────────────────────────────
 LLM_API_ENDPOINT: str = _str("LLM_API_ENDPOINT")
-LLM_API_KEY: str = _str("LLM_API_KEY")
-LLM_MODEL: str = _str("LLM_MODEL", "gpt-4o")
+LLM_API_KEY:      str = _str("LLM_API_KEY")
+LLM_MODEL:        str = _str("LLM_MODEL", "gpt-4o")
 
-# Subtitle style
-SUBTITLE_FONT_SIZE: int = _int("SUBTITLE_FONT_SIZE", 48)
-SUBTITLE_FONT_COLOR: str = _str("SUBTITLE_FONT_COLOR", "&H00FFFFFF&")
-SUBTITLE_OUTLINE_COLOR: str = _str("SUBTITLE_OUTLINE_COLOR", "&H00000000&")
+# ── Subtitle ────────────────────────────────────────────────────────────────
+SUBTITLE_FONT_SIZE: int = _int("SUBTITLE_FONT_SIZE", 52)
