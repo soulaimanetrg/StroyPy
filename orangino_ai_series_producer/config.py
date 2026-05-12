@@ -33,10 +33,14 @@ TARGET_HEIGHT: int = _int("TARGET_HEIGHT", 1920)
 FPS:           int = _int("FPS", 30)
 
 # ── Image generation ────────────────────────────────────────────────────────
-# IMAGE_PROVIDER: pollinations (free) | custom
+# IMAGE_PROVIDER: pollinations (free, no key) | gemini | custom
 IMAGE_PROVIDER:      str = _str("IMAGE_PROVIDER", "pollinations")
 IMAGE_API_ENDPOINT:  str = _str("IMAGE_API_ENDPOINT")
 IMAGE_API_KEY:       str = _str("IMAGE_API_KEY")
+
+# Google Gemini / Imagen 3
+GOOGLE_API_KEY:      str = _str("GOOGLE_API_KEY")
+GEMINI_IMAGE_MODEL:  str = _str("GEMINI_IMAGE_MODEL", "imagen-3.0-generate-002")
 
 # ── AI Video generation ─────────────────────────────────────────────────────
 # VIDEO_PROVIDER controls real AI animation (characters moving):

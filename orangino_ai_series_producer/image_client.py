@@ -1,15 +1,16 @@
 """
 image_client.py — Scene image generation.
 
-Modes:
+IMAGE_PROVIDER options (set in .env):
+  pollinations → Pollinations.ai Flux (free, no key, good quality)
+  gemini       → Google Imagen 3 via Gemini API (GOOGLE_API_KEY required)
+                 Native 9:16 support — best quality, no distortion
+  custom       → Your own IMAGE_API_ENDPOINT + IMAGE_API_KEY
   dry          → Pillow gradient placeholder (no network, pipeline test only)
-  pollinations → Pollinations.ai Flux model (free, no key needed)
-  custom       → Your own IMAGE_API_ENDPOINT
 
-Image distortion fix:
-  Pollinations.ai handles portrait images best at 576×1024 or 768×1360.
-  We generate at 768×1360 and FFmpeg scales to 1080×1920 during animation.
-  Generating directly at 1080×1920 causes severe distortion.
+Recommendation: IMAGE_PROVIDER=gemini with your GOOGLE_API_KEY gives the best
+cartoon image quality. Imagen 3 natively outputs 9:16 vertical format at
+1080×1920 with no distortion.
 """
 import base64
 import hashlib
@@ -81,6 +82,118 @@ def generate_pollinations_image(scene: dict[str, Any], out_path: Path) -> None:
                     f"SC{scene.get('scene_number')}): {exc}"
                 ) from exc
             wait = 15 * attempt
+            logger.warning("Attempt %d failed: %s — retry in %ds", attempt, exc, wait)
+            time.sleep(wait)
+
+
+# ── Google Gemini / Imagen 3 ─────────────────────────────────────────────────
+
+_GEMINI_IMAGEN_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/models"
+    "/{model}:predict?key={key}"
+)
+
+# Imagen 3 natively supports these aspect ratios — we use 9:16 for vertical video
+_IMAGEN_ASPECT = "9:16"
+
+
+def generate_gemini_image(scene: dict[str, Any], out_path: Path) -> None:
+    """
+    Google Imagen 3 via Gemini API.
+    - Native 9:16 aspect ratio support — no distortion, no scaling artifacts.
+    - Outputs at the highest quality the model can produce.
+
+    Get your key free at: https://aistudio.google.com/app/apikey
+    Set in .env:
+        IMAGE_PROVIDER=gemini
+        GOOGLE_API_KEY=your-key-here
+    """
+    if not config.GOOGLE_API_KEY:
+        raise EnvironmentError(
+            "GOOGLE_API_KEY not set.\n"
+            "1. Go to https://aistudio.google.com/app/apikey\n"
+            "2. Create an API key (free)\n"
+            "3. Add GOOGLE_API_KEY=your-key to .env\n"
+            "4. Set IMAGE_PROVIDER=gemini in .env"
+        )
+
+    positive, negative = build_image_prompt(scene)
+    model = config.GEMINI_IMAGE_MODEL
+    url   = _GEMINI_IMAGEN_URL.format(model=model, key=config.GOOGLE_API_KEY)
+
+    payload = {
+        "instances": [{"prompt": positive}],
+        "parameters": {
+            "sampleCount":       1,
+            "aspectRatio":       _IMAGEN_ASPECT,
+            "negativePrompt":    negative,
+            "safetySetting":     "block_only_high",
+            "personGeneration":  "dont_allow",
+        },
+    }
+
+    logger.info(
+        "Gemini Imagen3 → EP%s SC%s | model=%s",
+        scene.get("_episode_number"), scene.get("scene_number"), model,
+    )
+
+    for attempt in range(1, 4):
+        try:
+            resp = requests.post(url, json=payload, timeout=120)
+
+            # Surface quota / auth errors clearly
+            if resp.status_code == 400:
+                err = resp.json()
+                raise RuntimeError(f"Gemini 400 Bad Request: {err}")
+            if resp.status_code == 403:
+                raise EnvironmentError(
+                    "Gemini API returned 403 Forbidden.\n"
+                    "Check that your GOOGLE_API_KEY is correct and that\n"
+                    "the Imagen API is enabled in your Google Cloud project."
+                )
+            if resp.status_code == 429:
+                raise RuntimeError(
+                    "Gemini API rate limit hit (429). "
+                    "Wait a moment and retry, or check your quota."
+                )
+            resp.raise_for_status()
+
+            data        = resp.json()
+            predictions = data.get("predictions", [])
+            if not predictions:
+                raise RuntimeError(
+                    f"Gemini returned no predictions.\nFull response: {json.dumps(data)[:400]}"
+                )
+
+            b64_data = predictions[0].get("bytesBase64Encoded", "")
+            if not b64_data:
+                raise RuntimeError(
+                    f"Gemini prediction missing bytesBase64Encoded.\n"
+                    f"Keys found: {list(predictions[0].keys())}"
+                )
+
+            image_bytes = base64.b64decode(b64_data)
+            if len(image_bytes) < 10_000:
+                raise RuntimeError(
+                    f"Gemini image too small ({len(image_bytes)} B) — likely an error"
+                )
+
+            out_path.write_bytes(image_bytes)
+            logger.info(
+                "Saved Gemini image (%d KB): %s",
+                len(image_bytes) // 1024, out_path,
+            )
+            return
+
+        except (EnvironmentError, RuntimeError):
+            raise   # don't retry config/auth errors
+        except Exception as exc:
+            if attempt == 3:
+                raise RuntimeError(
+                    f"Gemini image generation failed after 3 attempts "
+                    f"(EP{scene.get('_episode_number')} SC{scene.get('scene_number')}): {exc}"
+                ) from exc
+            wait = 10 * attempt
             logger.warning("Attempt %d failed: %s — retry in %ds", attempt, exc, wait)
             time.sleep(wait)
 
@@ -184,12 +297,14 @@ def generate_image(scene: dict[str, Any], out_path: Path, mode: str) -> None:
         provider = config.IMAGE_PROVIDER.lower()
         if provider == "pollinations":
             generate_pollinations_image(scene, out_path)
+        elif provider == "gemini":
+            generate_gemini_image(scene, out_path)
         elif provider == "custom":
             generate_custom_image(scene, out_path)
         else:
             raise ValueError(
                 f"Unknown IMAGE_PROVIDER='{provider}'. "
-                "Set IMAGE_PROVIDER=pollinations or IMAGE_PROVIDER=custom in .env"
+                "Valid options: pollinations | gemini | custom"
             )
     else:
         raise ValueError(f"Unknown mode: '{mode}'")
