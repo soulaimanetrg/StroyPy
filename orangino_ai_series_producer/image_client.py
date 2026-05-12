@@ -2,12 +2,9 @@
 image_client.py — Generates scene images.
 
 Modes:
-  dry-run     → Pillow gradient placeholder (coloured rectangle, text overlaid).
-                Useful only to test the pipeline without any network calls.
-  free        → Pollinations.ai (https://pollinations.ai) — completely free,
-                no API key required.  Sends the scene image_prompt and gets back
-                a real AI-generated 1080×1920 cartoon image.
-  real        → Your own image API (IMAGE_API_ENDPOINT + IMAGE_API_KEY in .env).
+  dry   → Pillow gradient placeholder (no network, pipeline test only)
+  free  → Pollinations.ai Flux — free, no API key, real AI cartoon images
+  real  → Your own IMAGE_API_ENDPOINT + IMAGE_API_KEY
 """
 import hashlib
 import json
@@ -20,6 +17,7 @@ from typing import Any
 import requests
 
 import config
+from prompt_builder import build_image_prompt
 
 logger = logging.getLogger("orangino")
 
@@ -33,75 +31,81 @@ except ImportError:
 
 
 # ---------------------------------------------------------------------------
-# Pollinations.ai  (free, no key)
+# Pollinations.ai  (free, no key, clean English prompts)
 # ---------------------------------------------------------------------------
 
 def generate_pollinations_image(scene: dict[str, Any], out_path: Path) -> None:
-    prompt = scene.get("image_prompt", "")
-    if not prompt:
-        raise ValueError(f"Scene {scene.get('scene_number')} has no image_prompt.")
+    positive, negative = build_image_prompt(scene)
 
-    # Use scene number + episode as deterministic seed so repeated runs are stable
-    seed = int(hashlib.md5(
-        f"{scene.get('_episode_number', 0)}-{scene.get('scene_number', 0)}".encode()
-    ).hexdigest(), 16) % 99999
+    # Deterministic seed so rerunning produces the same image
+    seed_str = f"{scene.get('_episode_number', 0)}-{scene.get('scene_number', 0)}"
+    seed = int(hashlib.md5(seed_str.encode()).hexdigest(), 16) % 2**31
 
     params = {
-        "width": config.TARGET_WIDTH,
-        "height": config.TARGET_HEIGHT,
-        "nologo": "true",
-        "enhance": "false",
-        "seed": seed,
-        "model": "flux",
+        "width":    config.TARGET_WIDTH,
+        "height":   config.TARGET_HEIGHT,
+        "nologo":   "true",
+        "enhance":  "true",       # Pollinations auto-enhance for better quality
+        "seed":     seed,
+        "model":    "flux",
+        "negative": urllib.parse.quote(negative),
     }
-    encoded_prompt = urllib.parse.quote(prompt)
+    encoded_prompt = urllib.parse.quote(positive)
     query = "&".join(f"{k}={v}" for k, v in params.items())
     url = f"{POLLINATIONS_BASE}/{encoded_prompt}?{query}"
 
     logger.info(
-        "Pollinations.ai → Episode %s Scene %s (seed=%s) …",
-        scene.get("_episode_number"), scene.get("scene_number"), seed,
+        "Pollinations → EP%s SC%s | seed=%s | %d chars prompt",
+        scene.get("_episode_number"), scene.get("scene_number"),
+        seed, len(positive),
     )
 
     for attempt in range(1, 4):
         try:
-            resp = requests.get(url, timeout=120, stream=True)
+            resp = requests.get(url, timeout=180, stream=True)
             resp.raise_for_status()
-            content_type = resp.headers.get("Content-Type", "")
-            if "image" not in content_type:
+            ct = resp.headers.get("Content-Type", "")
+            if "image" not in ct:
                 raise RuntimeError(
-                    f"Pollinations returned non-image content-type: {content_type}\n"
-                    f"Body: {resp.text[:300]}"
+                    f"Pollinations returned non-image ({ct}): {resp.text[:200]}"
                 )
-            out_path.write_bytes(resp.content)
-            logger.info("Saved Pollinations image (%d KB): %s",
-                        len(resp.content) // 1024, out_path)
+            data = resp.content
+            if len(data) < 5000:
+                raise RuntimeError(
+                    f"Pollinations image too small ({len(data)} bytes) — likely an error response"
+                )
+            out_path.write_bytes(data)
+            logger.info("Saved image (%d KB): %s", len(data) // 1024, out_path)
             return
         except Exception as exc:
             if attempt == 3:
-                raise
-            logger.warning("Pollinations attempt %d failed (%s), retrying …", attempt, exc)
-            time.sleep(5 * attempt)
+                raise RuntimeError(
+                    f"Pollinations failed after 3 attempts for "
+                    f"EP{scene.get('_episode_number')} SC{scene.get('scene_number')}: {exc}"
+                ) from exc
+            wait = 10 * attempt
+            logger.warning("Attempt %d failed (%s) — retrying in %ds …", attempt, exc, wait)
+            time.sleep(wait)
 
 
 # ---------------------------------------------------------------------------
-# Pillow placeholder  (dry-run — visual debug only)
+# Pillow placeholder  (dry-run only — coloured debug overlay)
 # ---------------------------------------------------------------------------
 
-_LOCATION_COLORS: dict[str, tuple] = {
-    "family_home":       ((60, 40, 30),   (120, 80, 60)),
-    "market":            ((200, 140, 60),  (240, 190, 100)),
-    "bakery":            ((180, 120, 50),  (230, 170, 90)),
-    "hospital":          ((180, 200, 220), (210, 230, 245)),
-    "school":            ((100, 140, 180), (160, 200, 230)),
-    "factory":           ((220, 180, 100), (245, 220, 150)),
-    "sweet_hearts_home": ((160, 100, 200), (210, 160, 240)),
-    "sour_shop":         ((40, 50, 40),    (80, 90, 70)),
+_LOCATION_COLORS = {
+    "family_home":       ((50, 35, 25),   (110, 70, 50)),
+    "market":            ((190, 130, 50),  (235, 185, 90)),
+    "bakery":            ((170, 110, 40),  (220, 160, 80)),
+    "hospital":          ((170, 190, 210), (200, 220, 240)),
+    "school":            (( 90, 130, 170), (150, 190, 220)),
+    "factory":           ((210, 170,  90), (240, 210, 140)),
+    "sweet_hearts_home": ((150,  90, 190), (200, 150, 230)),
+    "sour_shop":         (( 35,  45,  35), ( 70,  80,  60)),
 }
-_DEFAULT_COLORS = ((80, 80, 100), (130, 130, 160))
+_DEFAULT_COLORS = ((75, 75, 95), (125, 125, 155))
 
 
-def _gradient(w: int, h: int, top: tuple, bot: tuple) -> "Image.Image":
+def _gradient(w, h, top, bot):
     img = Image.new("RGB", (w, h))
     for y in range(h):
         t = y / h
@@ -111,21 +115,18 @@ def _gradient(w: int, h: int, top: tuple, bot: tuple) -> "Image.Image":
     return img
 
 
-def _font(size: int) -> "ImageFont.FreeTypeFont | ImageFont.ImageFont":
+def _font(size):
     for name in ["DejaVuSans-Bold.ttf", "DejaVuSans.ttf", "FreeSansBold.ttf"]:
         try:
-            from PIL import ImageFont
             return ImageFont.truetype(name, size)
         except (IOError, OSError):
             pass
-    from PIL import ImageFont
     return ImageFont.load_default()
 
 
-def _wrap(text: str, max_chars: int = 34) -> list[str]:
+def _wrap(text, max_chars=34):
     words = text.split()
-    lines: list[str] = []
-    cur = ""
+    lines, cur = [], ""
     for w in words:
         if len(cur) + len(w) + 1 > max_chars:
             if cur:
@@ -140,48 +141,25 @@ def _wrap(text: str, max_chars: int = 34) -> list[str]:
 
 def generate_placeholder_image(scene: dict[str, Any], out_path: Path) -> None:
     if not PILLOW_OK:
-        raise ImportError("Pillow is required for dry-run mode.  Run: pip install Pillow")
-
+        raise ImportError("Pillow required for dry-run.  pip install Pillow")
     w, h = config.TARGET_WIDTH, config.TARGET_HEIGHT
-    loc = scene.get("location_id", "")
-    top, bot = _LOCATION_COLORS.get(loc, _DEFAULT_COLORS)
+    top, bot = _LOCATION_COLORS.get(scene.get("location_id", ""), _DEFAULT_COLORS)
     img = _gradient(w, h, top, bot)
     draw = ImageDraw.Draw(img)
-
     fb, fm, fs = _font(52), _font(38), _font(28)
-
-    ep = scene.get("_episode_number", "?")
-    sc = scene.get("scene_number", "?")
-    draw.text((40, 60),  f"EP {ep}  •  SC {sc}",             font=fb, fill=(255, 220, 100))
-    draw.text((40, 140), f"📍 {loc.upper()}",                 font=fm, fill=(200, 240, 255))
-    draw.text((40, 210), "CHARACTERS:",                        font=fs, fill=(180, 180, 180))
-    draw.text((40, 248), " • ".join(scene.get("characters", [])), font=fs, fill=(255, 255, 255))
-    draw.text((40, 320), "ACTION:",                            font=fs, fill=(180, 180, 180))
-    y = 358
-    for line in _wrap(scene.get("visual_action", ""), 36):
-        draw.text((40, y), line, font=fs, fill=(255, 220, 180)); y += 36
-
-    draw.text((40, y + 20), "EMOTION:", font=fs, fill=(180, 180, 180))
-    draw.text((40, y + 56), scene.get("emotion", ""), font=fs, fill=(255, 160, 160))
-
-    dy = h // 2 + 40
-    draw.text((40, dy - 40), "DIALOGUE:", font=fs, fill=(180, 180, 180))
-    for dlg in scene.get("dialogue", [])[:4]:
-        draw.text((40, dy), f"{dlg.get('character_name', '')}:", font=fs, fill=(100, 255, 200))
-        dy += 34
-        for tl in _wrap(dlg.get("line_darija", ""), 38):
-            draw.text((60, dy), tl, font=fs, fill=(255, 255, 255)); dy += 30
-        dy += 8
-
+    ep, sc = scene.get("_episode_number", "?"), scene.get("scene_number", "?")
+    draw.text((40, 60),  f"EP {ep}  •  SC {sc}", font=fb, fill=(255, 220, 100))
+    draw.text((40, 140), scene.get("location_id", "").upper(), font=fm, fill=(200, 240, 255))
+    draw.text((40, 240), "CHARS: " + ", ".join(scene.get("characters", [])), font=fs, fill=(255, 255, 255))
+    draw.text((40, 310), scene.get("visual_action", ""), font=fs, fill=(255, 220, 180))
+    draw.text((40, 380), scene.get("emotion", ""), font=fs, fill=(255, 160, 160))
     sub = scene.get("subtitle_darija", "")
-    banner_y = h - 200
-    draw.rectangle([(0, banner_y), (w, banner_y + 160)], fill=(0, 0, 0, 180))
+    draw.rectangle([(0, h - 200), (w, h - 40)], fill=(0, 0, 0, 160))
     for i, sl in enumerate(_wrap(sub, 28)):
-        draw.text((40, banner_y + 20 + i * 52), sl, font=fb, fill=(255, 255, 255))
-
-    draw.text((w - 320, h - 60), "[DRY-RUN PLACEHOLDER]", font=fs, fill=(100, 100, 100))
+        draw.text((40, h - 190 + i * 56), sl, font=fb, fill=(255, 255, 255))
+    draw.text((w - 340, h - 55), "[DRY-RUN PLACEHOLDER]", font=fs, fill=(120, 120, 120))
     img.save(str(out_path), "PNG")
-    logger.info("Saved placeholder image: %s", out_path)
+    logger.info("Saved placeholder: %s", out_path)
 
 
 # ---------------------------------------------------------------------------
@@ -190,43 +168,24 @@ def generate_placeholder_image(scene: dict[str, Any], out_path: Path) -> None:
 
 def generate_real_image(scene: dict[str, Any], out_path: Path) -> None:
     if not config.IMAGE_API_ENDPOINT or not config.IMAGE_API_KEY:
-        raise EnvironmentError(
-            "IMAGE_API_ENDPOINT and IMAGE_API_KEY must be set in .env for real mode."
-        )
+        raise EnvironmentError("Set IMAGE_API_ENDPOINT and IMAGE_API_KEY in .env")
     prompt = scene.get("image_prompt", "")
-    headers = {
-        "Authorization": f"Bearer {config.IMAGE_API_KEY}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "prompt": prompt,
-        "width": config.TARGET_WIDTH,
-        "height": config.TARGET_HEIGHT,
-    }
-    logger.info("Image API → scene %s …", scene.get("scene_number"))
+    headers = {"Authorization": f"Bearer {config.IMAGE_API_KEY}", "Content-Type": "application/json"}
+    payload = {"prompt": prompt, "width": config.TARGET_WIDTH, "height": config.TARGET_HEIGHT}
     resp = requests.post(config.IMAGE_API_ENDPOINT, headers=headers, json=payload, timeout=120)
     resp.raise_for_status()
-
     data = resp.json()
-    image_bytes: bytes | None = None
-
+    image_bytes = None
     if "url" in data:
         image_bytes = requests.get(data["url"], timeout=60).content
     elif "data" in data and isinstance(data["data"], list):
         first = data["data"][0]
-        if "url" in first:
-            image_bytes = requests.get(first["url"], timeout=60).content
-        elif "b64_json" in first:
-            import base64
-            image_bytes = base64.b64decode(first["b64_json"])
+        image_bytes = (requests.get(first["url"], timeout=60).content if "url" in first
+                       else __import__("base64").b64decode(first.get("b64_json", "")))
     elif "image" in data:
-        import base64
-        image_bytes = base64.b64decode(data["image"])
-
-    if image_bytes is None:
-        raise RuntimeError(
-            f"Unrecognised image API response: {json.dumps(data)[:300]}"
-        )
+        image_bytes = __import__("base64").b64decode(data["image"])
+    if not image_bytes:
+        raise RuntimeError(f"Unrecognised image API response: {json.dumps(data)[:300]}")
     out_path.write_bytes(image_bytes)
     logger.info("Saved real image: %s", out_path)
 
@@ -236,12 +195,6 @@ def generate_real_image(scene: dict[str, Any], out_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 def generate_image(scene: dict[str, Any], out_path: Path, mode: str) -> None:
-    """
-    mode:
-      'dry'   → Pillow gradient placeholder (no network)
-      'free'  → Pollinations.ai (free, no API key)
-      'real'  → Your own IMAGE_API_ENDPOINT
-    """
     if mode == "dry":
         generate_placeholder_image(scene, out_path)
     elif mode == "free":
